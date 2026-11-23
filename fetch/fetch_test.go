@@ -1,53 +1,89 @@
 package fetch_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
 	"feastogether/config"
 	"feastogether/fetch"
-	"fmt"
-	"log"
-	"testing"
 )
 
-// 查看用餐情況
-const (
-	API = "https://www.feastogether.com.tw/api/booking/getStoreBookingSituation"
-)
+func TestClientPost(t *testing.T) {
+	var (
+		gotMethod  string
+		gotAuth    string
+		gotAct     string
+		gotCookie  string
+		gotContent string
+		gotBody    []byte
+	)
 
-type Situation struct {
-	StoreID     string `json:"storeId"`
-	MealPeriod  string `json:"mealPeriod"`
-	PeopleCount int    `json:"peopleCount"`
-}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotAuth = r.Header.Get("Authorization")
+		gotAct = r.Header.Get("act")
+		gotCookie = r.Header.Get("Cookie")
+		gotContent = r.Header.Get("Content-Type")
 
-// TestPost 用於測試 POST 請求，向 API 發送用餐情況的請求，並打印返回的數據。
-func TestPost(t *testing.T) {
-	if cfg, err := config.GetConfig(".."); err != nil {
-		log.Println(err)
-	} else {
-
-		situation := Situation{
-			StoreID:     "S2212290010",
-			MealPeriod:  "dinner",
-			PeopleCount: 2,
-		}
-
-		payload, err := json.Marshal(situation)
+		var err error
+		gotBody, err = io.ReadAll(r.Body)
 		if err != nil {
-			panic("Failed to marshal struct to JSON: " + err.Error())
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
 
-		resp, err := fetch.Post(API, payload, cfg.UserConfig, "")
-		if err != nil {
-			panic(err)
-		}
-		defer resp.Body.Close()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"statusCode":1000}`))
+	}))
+	defer srv.Close()
 
-		var data map[string]interface{}
-		if err = json.NewDecoder(resp.Body).Decode(&data); err != nil {
-			panic(err)
-		}
+	user := config.User{
+		Account:      "0912341234",
+		GA:           "GA1.1.111",
+		GA9PQXQP3QD6: "GS1.1.222",
+	}
 
-		fmt.Println(data)
+	payload, err := json.Marshal(map[string]any{
+		"storeId":     "S2212290010",
+		"mealPeriod":  "dinner",
+		"peopleCount": 2,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+
+	c := fetch.NewClient(srv.Client())
+	resp, err := c.Post(context.Background(), srv.URL, payload, user, "test-token")
+	if err != nil {
+		t.Fatalf("Post() unexpected error: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("StatusCode = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	if gotMethod != http.MethodPost {
+		t.Errorf("Method = %q, want %q", gotMethod, http.MethodPost)
+	}
+	if gotAuth != "Bearer test-token" {
+		t.Errorf("Authorization = %q, want %q", gotAuth, "Bearer test-token")
+	}
+	if gotAct != user.Account {
+		t.Errorf("act = %q, want %q", gotAct, user.Account)
+	}
+	wantCookie := "_ga=GA1.1.111; _ga_9PQXQP3QD6=GS1.1.222"
+	if gotCookie != wantCookie {
+		t.Errorf("Cookie = %q, want %q", gotCookie, wantCookie)
+	}
+	if gotContent != "application/json" {
+		t.Errorf("Content-Type = %q, want %q", gotContent, "application/json")
+	}
+	if string(gotBody) != string(payload) {
+		t.Errorf("Body = %s, want %s", gotBody, payload)
 	}
 }
